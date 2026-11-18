@@ -48,6 +48,7 @@ link "$_dotfiles/identity/ssh/config" "$HOME/.ssh/config"
 
 # --- identity/tmux ---
 link "$_dotfiles/identity/tmux/tmux.conf" "$HOME/.tmux.conf"
+link "$_dotfiles/identity/tmux/workspace" "$HOME/.local/bin/tmux-workspace"
 link "$_dotfiles/identity/shell/git-status" "$HOME/.local/bin/git-status"
 
 # --- theme ---
@@ -69,6 +70,7 @@ chmod 700 "$HOME/.gnupg" 2>/dev/null || true
 chmod 700 "$HOME/.ssh" 2>/dev/null || true
 chmod +x "$_dotfiles/identity/git/hooks/pre-commit"
 chmod +x "$_dotfiles/identity/shell/git-status"
+chmod +x "$_dotfiles/identity/tmux/workspace"
 chmod +x "$_dotfiles/theme/build"
 chmod +x "$_dotfiles/theme/alacritty"
 chmod +x "$_dotfiles/uninstall.sh"

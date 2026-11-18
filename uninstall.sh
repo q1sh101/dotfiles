@@ -45,6 +45,7 @@ unlink "$HOME/.ssh/config"
 
 # --- identity/tmux ---
 unlink "$HOME/.tmux.conf"
+unlink "$HOME/.local/bin/tmux-workspace"
 unlink "$HOME/.local/bin/git-status"
 
 # --- theme ---

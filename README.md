@@ -33,6 +33,7 @@ cd ~/dotfiles && ./uninstall.sh
 - unified `git-status` - branch + visual states for tmux and zsh prompt
 - single theme source - `theme/colours.conf` -> `./theme/build` -> generates tmux and alacritty configs
 - `theme q1sh|host` - switch Alacritty and tmux between q1sh and host colours
+- `tw` (`tmux-workspace`) - save / restore tmux layouts (`Ctrl+s W`); after a reboot: `tw restore NAME && atomx`
 
 ## dependencies
 
