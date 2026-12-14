@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# q1sh101 - manual tmux workspaces (layouts and paths, never terminal contents)
+# q1sh101 - reusable tmux window layouts
 set -euo pipefail
 umask 077
 
 store="${XDG_STATE_HOME:-$HOME/.local/state}/tmux/workspaces"
-created=() temporary=''
+temporary='' created_window=''
 
 fail() { printf 'workspace: %s\n' "$*" >&2; exit 1; }
 cleanup() {
-  local status=$? session
+  local status=$?
   [[ -z "$temporary" ]] || rm -f -- "$temporary"
-  if (( status != 0 )); then
-    for session in "${created[@]}"; do tm kill-session -t "$session" 2>/dev/null || true; done
+  if (( status != 0 )) && [[ -n "$created_window" ]]; then
+    tm kill-window -t "$created_window" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
@@ -31,21 +31,17 @@ tm() {
 }
 
 # --- snapshot format ---
-# NUL-separated data, never sourced or eval'd ('.' keeps trailing newlines)
-field() {
-  REPLY=$(tm display-message -p -t "$1" "#{${2}}" && printf '.')
-  REPLY=${REPLY%$'\n'.}
-}
+# NUL-separated data, never sourced or eval'd
 put() { printf '%s\0' "$@"; }
 take() {
   local variable
   for variable in "$@"; do
-    IFS= read -r -d '' "$variable" <&3 || fail 'incomplete workspace file'
+    IFS= read -r -d '' "$variable" <&3 || fail 'incomplete layout file'
   done
 }
 number() {
   take "$1"
-  [[ "${!1}" =~ ^(0|[1-9][0-9]{0,4})$ ]] || fail 'invalid number in workspace'
+  [[ "${!1}" =~ ^(0|[1-9][0-9]{0,4})$ ]] || fail 'invalid number in layout'
 }
 
 # --- names ---
@@ -53,6 +49,10 @@ name_ok() { [[ "$1" =~ ^[[:alnum:]_-][[:alnum:]_.\ -]{0,63}$ ]]; }
 path_for() {
   name_ok "$1" || fail 'name: use 1-64 letters, numbers, spaces, dots, underscores or hyphens'
   file="$store/$1.workspace"
+}
+stored() {
+  path_for "$1"
+  [[ -f "$file" && ! -L "$file" ]] || fail "no such layout: $1"
 }
 names() {
   local file name
@@ -67,116 +67,93 @@ notice() {
 }
 
 # --- save ---
+leaf='[0-9]+x[0-9]+,[0-9]+,[0-9]+'
+
 save() {
-  local name=$1 replace=${2:-} session window pane key ids active
-  local sessions=() windows=() panes=()
+  local name=$1 replace=${2:-} state layout active zoom panes geometry focus count=0 cell
   path_for "$name"
   [[ -z "$replace" || "$replace" == --replace ]] || fail 'expected --replace'
   [[ ! -e "$file" || "$replace" == --replace ]] || fail 'name exists; choose another or use --replace'
-  ids=$(tm list-sessions -F '#{session_id}')
-  mapfile -t sessions <<< "$ids"
-  field "${TMUX_PANE:-}" session_name; active=$REPLY
-  [[ -n "$active" ]] || fail 'no active tmux session'
+  [[ -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] || fail 'save: run inside tmux'
+  state=$(tm display-message -p -t "$TMUX_PANE" '#{window_layout} #{window_zoomed_flag} #{window_panes} #{P:#{?pane_active,#{pane_id},}}')
+  read -r layout zoom panes active <<< "$state"
+  [[ "$layout" =~ ^[[:xdigit:]]{4},[][0-9x,{}]+$ ]] || fail 'no supported window layout'
+  focus=''
+  while read -r cell; do
+    [[ "${cell##*,}" != "${active#%}" ]] || focus=$count
+    ((count+=1))
+  done < <(grep -oE "$leaf,[0-9]+" <<< "${layout#*,}")
+  [[ -n "$focus" && "$zoom" =~ ^[01]$ && "$count" == "$panes" ]] || fail 'unsupported pane layout'
+  geometry=$(sed -E "s/($leaf),[0-9]+/\\1/g" <<< "${layout#*,}")
   mkdir -p -- "$store"
   temporary=$(mktemp "$store/.save.XXXXXX")
-  {
-    put 'tmux-workspace-2' "$active" "${#sessions[@]}"
-    for session in "${sessions[@]}"; do
-      field "$session" session_name; put "$REPLY"
-      ids=$(tm list-windows -t "$session" -F '#{window_index}')
-      mapfile -t windows <<< "$ids"
-      put "${#windows[@]}"
-      for window in "${windows[@]}"; do
-        window="$session:$window"
-        for key in window_index window_name automatic-rename window_layout window_width window_height window_active window_zoomed_flag; do
-          field "$window" "$key"; put "$REPLY"
-        done
-        ids=$(tm list-panes -t "$window" -F '#{pane_id}')
-        mapfile -t panes <<< "$ids"
-        put "${#panes[@]}"
-        for pane in "${panes[@]}"; do
-          field "$pane" pane_current_path; put "$REPLY"
-          field "$pane" pane_active; put "$REPLY"
-        done
-      done
-    done
-  } > "$temporary"
+  put 'tmux-layout-1' "$geometry" "$count" "$focus" "$zoom" > "$temporary"
   if [[ "$replace" == --replace ]]; then mv -fT -- "$temporary" "$file"; else ln -T -- "$temporary" "$file"; fi
   notice "saved: $name"
 }
 
 # --- restore ---
-restore() {
-  local name=$1 version active session_count window_count pane_count s w p
-  local label original suffix session window pane last last_width direction selected=''
-  local index title auto layout width height window_active zoom cwd pane_active
-  local focus_pane focus_window client='' missing=''
-  local layout_pattern='^[[:xdigit:]]+,[][0-9x,{}]+$'
-  path_for "$name"
-  [[ -f "$file" ]] || fail "no such workspace: $name"
+read_layout() {
+  local version cells splits
+  stored "$name"
   exec 3< "$file"
-  take version active; number session_count
-  [[ "$version" == tmux-workspace-2 && $session_count -gt 0 ]] || fail 'invalid workspace file'
-  [[ -z "${TMUX:-}" ]] || client=$(tm display-message -p '#{client_name}' 2>/dev/null || true)
-  for ((s=0; s<session_count; s++)); do
-    take label; number window_count
-    [[ -n "$label" && "$label" != *[:.]* && $window_count -gt 0 ]] || fail 'invalid session'
-    original=$label suffix=2
-    while tm has-session -t "=$label" 2>/dev/null; do label="$original-$suffix"; ((suffix+=1)); done
-    session='' focus_window=''
-    for ((w=0; w<window_count; w++)); do
-      number index; take title; number auto; take layout; number width; number height
-      number window_active; number zoom; number pane_count
-      [[ "$layout" =~ $layout_pattern && $width -gt 0 && $height -gt 0 && $pane_count -gt 0 ]] || fail 'invalid window'
-      (( window_active <= 1 && zoom <= 1 && auto <= 1 )) || fail 'invalid window'
-      focus_pane=''
-      for ((p=0; p<pane_count; p++)); do
-        take cwd; number pane_active
-        [[ "$cwd" == /* && $pane_active -le 1 ]] || fail 'invalid pane'
-        [[ -d "$cwd" ]] || { missing=' (missing directories opened in ~)'; cwd=$HOME; }
-        cwd=${cwd//#/##} # -c expands tmux formats; preserve literal # in paths
-        if (( p == 0 )); then
-          if (( w == 0 )); then
-            printf -v REPLY '%b' "$label" # tmux reports names with backslashes escaped
-            session=$(tm new-session -d -s "${REPLY//#/##}" -x "$width" -y "$height" -c "$cwd" -P -F '#{session_id}')
-            created+=("$session")
-            tm set-option -t "$session" renumber-windows off
-            window=$(tm list-windows -t "$session" -F '#{window_id}')
-            field "$window" window_index
-            [[ "$REPLY" == "$index" ]] || tm move-window -s "$window" -t "$session:$index"
-          else
-            window=$(tm new-window -d -t "$session:$index" -c "$cwd" -P -F '#{window_id}')
-          fi
-          printf -v title '%b' "$title"
-          (( auto )) || tm rename-window -t "$window" "${title//#/##}"
-          tm resize-window -t "$window" -x "$width" -y "$height"
-          pane=$(tm list-panes -t "$window" -F '#{pane_id}')
-        else
-          field "$last" pane_width; last_width=$REPLY
-          field "$last" pane_height; direction=-v
-          (( last_width <= REPLY )) || direction=-h
-          pane=$(tm split-window -d "$direction" -t "$last" -c "$cwd" -P -F '#{pane_id}')
-          tm select-layout -t "$window" tiled >/dev/null
-        fi
-        last=$pane
-        (( pane_active == 0 )) || focus_pane=$pane
-      done
-      [[ -n "$focus_pane" ]] || fail 'missing active pane'
-      tm select-layout -t "$window" "$layout" >/dev/null
-      tm select-pane -t "$focus_pane"
-      (( zoom == 0 )) || tm resize-pane -Z -t "$focus_pane"
-      tm set-option -wu -t "$window" window-size
-      (( window_active == 0 )) || focus_window=$window
-    done
-    [[ -n "$focus_window" ]] || fail 'missing active window'
-    tm select-window -t "$focus_window"
-    tm set-option -u -t "$session" renumber-windows
-    [[ "$original" != "$active" ]] || selected=$session
+  take version
+  [[ "$version" == tmux-layout-1 ]] || fail 'unknown layout format'
+  take geometry; number count; number focus; number zoom
+  exec 3<&-
+  [[ "$geometry" =~ ^[][0-9x,{}]+$ && "$zoom" =~ ^[01]$ ]] || fail 'invalid layout'
+  cells=${geometry//[^x]/}
+  splits=${geometry//[^\[\{]/}
+  (( count == ${#cells} - ${#splits} && focus < count )) || fail 'invalid pane count or focus'
+}
+
+restore() {
+  local name=$1 cwd=$2 geometry count focus zoom layout i
+  local window pane session='' target direction width height ids
+  local panes=() size_args=()
+  local helper scaled checksum=0 byte
+  read_layout
+  cwd=${cwd//#/##}
+  if [[ -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]]; then
+    target=$(tm display-message -p -t "$TMUX_PANE" '#{session_id}:#{window_index}')
+    window=$(tm new-window -d -a -t "$target" -c "$cwd" -P -F '#{window_id}')
+  else
+    if [[ -t 0 && -t 1 ]]; then size_args=(-x - -y -); fi
+    target=$(tm new-session -d "${size_args[@]}" -c "$cwd" -P -F '#{session_id} #{window_id}')
+    read -r session window <<< "$target"
+  fi
+  created_window=$window
+  target=$(tm display-message -p -t "$window" '#{window_width} #{window_height}')
+  read -r width height <<< "$target"
+  helper=$(dirname "$(readlink -f -- "$0")")/scale-layout.awk
+  scaled=$(awk -v cols="$width" -v rows="$height" -f "$helper" <<< "$geometry")
+  # tmux requires a 16-bit rotating checksum on its layout string
+  for ((i=0; i<${#scaled}; i++)); do
+    printf -v byte '%d' "'${scaled:i:1}"
+    checksum=$(( (((checksum >> 1) | (checksum << 15)) + byte) & 65535 ))
   done
-  [[ -n "$selected" ]] || fail 'missing active session'
-  created=() # restoration is complete; a disconnected client must not undo it
-  notice "restored: $name$missing"
-  [[ -z "$client" ]] || tm switch-client -c "$client" -t "$selected"
+  printf -v layout '%04x,%s' "$checksum" "$scaled"
+  pane=$(tm display-message -p -t "$window" '#{pane_id}')
+  for ((i=1; i<count; i++)); do
+    target=$(tm display-message -p -t "$pane" '#{pane_width} #{pane_height}')
+    read -r width height <<< "$target"
+    direction=-v
+    (( width <= height )) || direction=-h
+    pane=$(tm split-window -d "$direction" -t "$pane" -c "$cwd" -P -F '#{pane_id}')
+    tm select-layout -t "$window" tiled >/dev/null
+  done
+  tm select-layout -t "$window" "$layout" >/dev/null
+  ids=$(tm list-panes -t "$window" -F '#{pane_id}')
+  mapfile -t panes <<< "$ids"
+  tm select-pane -t "${panes[focus]}"
+  (( zoom == 0 || count == 1 )) || tm resize-pane -Z -t "${panes[focus]}"
+  tm select-window -t "$window"
+  created_window=''
+  if [[ -n "$session" && -t 0 && -t 1 ]]; then
+    tm attach-session -t "$session"
+  else
+    notice "restored: $name${session:+ (session $session)}"
+  fi
 }
 
 # --- menu ---
@@ -191,7 +168,7 @@ menu() {
   count=$((height-8)); (( count > 0 )) || fail 'terminal is too small'
   (( count <= 9 )) || count=9
   start=$((page*count))
-  entries+=("Save current environment" s "command-prompt -p 'Save workspace:' { set-option -p @workspace-name '%%' ; $runner save-prompt\" }")
+  entries+=("Save window layout" s "command-prompt -p 'Save layout:' { set-option -p @workspace-name '%%' ; $runner save-prompt\" }")
   entries+=("")
   for ((i=start; i<${#names[@]} && i<start+count; i++)); do
     name=${names[i]}
@@ -199,25 +176,31 @@ menu() {
   done
   (( page == 0 )) || entries+=("Previous" p "$runner menu '$((page-1))'\"")
   (( start+count >= ${#names[@]} )) || entries+=("Next" n "$runner menu '$((page+1))'\"")
-  tm display-menu -T 'Workspaces' -x C -y C "${entries[@]}"
+  tm display-menu -T 'Layouts' -x C -y C "${entries[@]}"
 }
 actions() {
   path_for "$1"
-  tm display-menu -T "Workspace: $1" -x C -y C \
+  tm display-menu -T "Layout: $1" -x C -y C \
     'Restore' r "$runner restore '$1'\"" \
-    'Replace with current environment' s "confirm-before -p 'Replace $1? (y/n)' { $runner save '$1' --replace\" }" \
+    'Replace with current window layout' s "confirm-before -p 'Replace $1? (y/n)' { $runner save '$1' --replace\" }" \
     'Delete' d "confirm-before -p 'Delete $1? (y/n)' { $runner delete '$1'\" }"
 }
 
 # --- commands ---
 case "${1:-menu}" in
-  ui) shift; if message=$("$0" "$@" 2>&1); then :; else tm display-message -l "$message"; fi ;;
+  ui)
+    shift
+    if [[ "${1:-}" == restore ]]; then
+      # '.' keeps trailing newlines in the path
+      cwd=$(tm display-message -p -t "${TMUX_PANE:?}" '#{pane_current_path}' && printf '.')
+      cd -- "${cwd%$'\n'.}" || fail 'pane directory unavailable'
+    fi
+    if message=$("$0" "$@" 2>&1); then :; else tm display-message -l "$message"; fi ;;
   save) [[ $# -ge 2 && $# -le 3 ]] || fail 'usage: tmux-workspace save NAME [--replace]'; save "$2" "${3:-}" ;;
-  restore) [[ $# == 2 ]] || fail 'usage: tmux-workspace restore NAME'; restore "$2" ;;
+  restore) [[ $# == 2 ]] || fail 'usage: tmux-workspace restore NAME'; restore "$2" "$PWD" ;;
   delete)
     [[ $# == 2 ]] || fail 'usage: tmux-workspace delete NAME'
-    path_for "$2"
-    [[ -f "$file" ]] || fail "no such workspace: $2"
+    stored "$2"
     rm -- "$file"
     notice "deleted: $2"
     ;;

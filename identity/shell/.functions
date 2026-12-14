@@ -29,14 +29,27 @@ psa() {
   ' | head -21
 }
 
-# --- vault (RAM-only workspace, never touches disk) ---
+# --- vault (RAM-only, no swap) ---
 # note: close from the same pane/shell where you opened
+_vault_private() {
+  [[ -d "$1" && ! -L "$1" && -O "$1" && "$(stat -c %a -- "$1")" == 700 ]] ||
+    { echo "  error: vault must be your own directory with mode 700" >&2; return 1; }
+}
+
 vault() {
-  local v="/dev/shm/vault-$(id -u)"
-  [[ -d /dev/shm && -w /dev/shm ]] || { echo "  error: /dev/shm unavailable" >&2; return 1; }
-  [[ ! -L "$v" ]] || { echo "  error: vault path is symlink" >&2; return 1; }
-  [[ ! -e "$v" || -d "$v" ]] || { echo "  error: vault path is not directory" >&2; return 1; }
-  mkdir -p -m 700 "$v" || { echo "  error: cannot create vault" >&2; return 1; }
+  local v="/dev/shm/vault-$UID" fs mount_opts
+  command mkdir -p -m 700 -- "$v" || return 1
+  _vault_private "$v" || return 1
+  read -r fs mount_opts <<< "$(findmnt -rnT "$v" -o FSTYPE,OPTIONS)"
+  case "$fs" in
+    ramfs) ;;
+    tmpfs)
+      if [[ ",$mount_opts," != *,noswap,* ]]; then
+        awk 'END { exit (NR != 1) }' /proc/swaps ||
+          { echo "  error: vault needs noswap tmpfs while swap is active" >&2; return 1; }
+      fi ;;
+    *) echo "  error: vault needs tmpfs or ramfs" >&2; return 1 ;;
+  esac
   ulimit -c 0                                          # no core dumps (persists after vault-close, by design)
   # -i NONE: no shada (yanked registers/marks would hit disk)
   nvim() { command nvim -i NONE --cmd "set noswapfile noundofile nobackup" "$@"; }
@@ -45,10 +58,9 @@ vault() {
 }
 
 vault-close() {
-  local v="/dev/shm/vault-$(id -u)"
-  [[ "$v" == /dev/shm/vault-* ]] || { echo "  error: unsafe vault path" >&2; return 1; }
-  [[ ! -L "$v" ]] || { echo "  error: vault path is symlink" >&2; return 1; }
-  [[ -d "$v" ]] || { echo "  no vault open"; return 0; }
+  local v="/dev/shm/vault-$UID"
+  [[ -e "$v" || -L "$v" ]] || { echo "  no vault open"; return 0; }
+  _vault_private "$v" || return 1
   # {} + propagates shred failures ( \; drops them)
   local shred_fail=0
   find "$v" -type f -exec shred -u -- {} + 2>/dev/null || shred_fail=1

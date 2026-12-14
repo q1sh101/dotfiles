@@ -4,19 +4,23 @@
 set -euo pipefail
 
 _dotfiles="$(cd "$(dirname "$0")" && pwd -P)"
-_backup="$HOME/.dotfiles-backup/$(date +%Y%m%d-%H%M%S)"
-
+_backup=''
 
 link() {
-  local src="$1" dst="$2"
+  local src="$1" dst="$2" backup_file
   mkdir -p "$(dirname "$dst")" || { echo "  error: mkdir failed for $dst" >&2; return 1; }
   # backup real files (not symlinks) before overwriting
   if [[ -e "$dst" && ! -L "$dst" ]]; then
-    mkdir -p "$_backup"
-    mv -- "$dst" "$_backup/" || { echo "  error: backup failed for $dst" >&2; return 1; }
-    echo "  backup: $dst -> $_backup/"
+    if [[ -z "$_backup" ]]; then
+      mkdir -p -- "$HOME/.dotfiles-backup"
+      _backup=$(mktemp -d "$HOME/.dotfiles-backup/$(date +%Y%m%d-%H%M%S).XXXXXX")
+    fi
+    backup_file="$_backup/${dst#"$HOME"/}"
+    mkdir -p -- "$(dirname "$backup_file")"
+    mv -T -- "$dst" "$backup_file" || { echo "  error: backup failed for $dst" >&2; return 1; }
+    echo "  backup: $dst -> $backup_file"
   fi
-  ln -sf -- "$src" "$dst" || { echo "  error: link failed: $dst" >&2; return 1; }
+  ln -sfnT -- "$src" "$dst" || { echo "  error: link failed: $dst" >&2; return 1; }
   echo "  $dst"
 }
 
@@ -24,8 +28,14 @@ echo "dotfiles: $_dotfiles"
 echo ""
 
 # --- root (~/.dotfiles -> repo, convenience shortcut) ---
-ln -sfn "$_dotfiles" "$HOME/.dotfiles"
-echo "  ~/.dotfiles"
+root_link="$HOME/.dotfiles"
+if [[ ! "$root_link" -ef "$_dotfiles" ]]; then
+  if [[ -d "$root_link" && ! -L "$root_link" && "$_dotfiles" == "$(realpath -- "$root_link")/"* ]]; then
+    echo "  error: $root_link contains this checkout" >&2
+    exit 1
+  fi
+  link "$_dotfiles" "$root_link"
+fi
 
 # --- identity/shell ---
 link "$_dotfiles/identity/shell/.zshenv"    "$HOME/.zshenv"
