@@ -90,9 +90,7 @@ seal-history() {
   local errors=0
   for f in "${targets[@]}"; do
     mkdir -p "$(dirname "$f")"
-    [[ -d "$f" && ! -L "$f" ]] && rm -rf -- "$f"
-    rm -f -- "$f" 2>/dev/null || true
-    ln -sfn /dev/null "$f" || { echo "  error: cannot seal $f" >&2; errors=$((errors+1)); continue; }
+    command ln -sfnT -- /dev/null "$f" || { echo "  error: cannot seal $f" >&2; errors=$((errors+1)); continue; }
   done
   [[ $errors -ne 0 ]] && { echo "  $errors file(s) failed to seal" >&2; return 1; }
   # radare2

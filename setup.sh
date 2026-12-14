@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-_dotfiles="$(cd "$(dirname "$0")" && pwd)"
+_dotfiles="$(cd "$(dirname "$0")" && pwd -P)"
 _backup="$HOME/.dotfiles-backup/$(date +%Y%m%d-%H%M%S)"
 
 

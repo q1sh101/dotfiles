@@ -45,7 +45,7 @@ export PSQL_HISTORY="/dev/null"
 export REDISCLI_HISTFILE="/dev/null"
 export GDBHISTFILE=""
 export R2_HISTORY="/dev/null"
-export ZSH_COMPDUMP="/dev/null"                        # no .zcompdump on disk
+skip_global_compinit=1                         # no .zcompdump on disk
 export NVIM_LOG_FILE="/dev/null"
 export _ZO_EXCLUDE_DIRS="/dev/shm/*"           # don't record vault dirs
 

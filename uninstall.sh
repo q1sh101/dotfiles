@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-_dotfiles="$(cd "$(dirname "$0")" && pwd)"
+_dotfiles="$(cd "$(dirname "$0")" && pwd -P)"
 
 removed=0
 
@@ -64,8 +64,6 @@ unlink "$HOME/.config/ranger/rc.conf"
 
 # --- apps/ripgrep ---
 unlink "$HOME/.config/ripgrep/config"
-
-rm -f "$HOME/.zcompdump"*
 
 echo ""
 echo "done. removed $removed symlinks."

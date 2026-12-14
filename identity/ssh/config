@@ -11,6 +11,8 @@ GSSAPIAuthentication no
 IdentitiesOnly yes
 # never auto-cache keys in agent
 AddKeysToAgent no
+# no agent - unlocked keys never linger in memory
+IdentityAgent none
 
 # --- host verification ---
 # always verify new hosts - no blind trust

@@ -5,7 +5,7 @@ set -euo pipefail
 
 # --- secrets scan (gitleaks, fail-closed) ---
 if command -v gitleaks &>/dev/null; then
-  gitleaks git --pre-commit --no-banner || exit 1
+  gitleaks git --staged --no-banner || exit 1
 else
   echo "  BLOCKED - gitleaks not installed"
   [[ "${ALLOW_NO_GITLEAKS:-0}" == "1" ]] || exit 1
@@ -27,15 +27,16 @@ if [[ -n "$_conflict" ]]; then
   exit 1
 fi
 
-# --- large files (>1MB) ---
-while IFS= read -r -d '' file; do
-  [[ -f "$file" ]] || continue
-  _size=$(stat -c%s "$file" 2>/dev/null || echo 0)
+# --- large files (>1 MiB) ---
+git diff --cached --raw --no-abbrev --no-renames --diff-filter=AMT -z |
+while read -r -d '' _ mode _ blob _ && IFS= read -r -d '' file; do
+  [[ "$mode" == 100* ]] || continue
+  _size=$(git cat-file -s "$blob")
   if [[ "$_size" -gt 1048576 ]]; then
     echo "  BLOCKED - $file ($(( _size / 1024 ))KB > 1MB)"
     exit 1
   fi
-done < <(git diff --staged --name-only -z)
+done
 
 # --- dangerous patterns (backup net for what gitleaks might miss) ---
 _pem="-----BEGIN"
@@ -48,6 +49,6 @@ fi
 
 # --- repo-local hook ---
 # hooksPath replaces Git default lookup; run project hook too
-_repo_hook="$(git rev-parse --git-dir)/hooks/pre-commit"
-[[ -x "$_repo_hook" ]] && exec "$_repo_hook" "$@"
+_repo_hook="$(git rev-parse --git-common-dir)/hooks/pre-commit"
+[[ -x "$_repo_hook" && ! "$_repo_hook" -ef "$0" ]] && exec "$_repo_hook" "$@"
 exit 0

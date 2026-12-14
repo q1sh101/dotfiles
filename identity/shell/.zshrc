@@ -25,7 +25,7 @@ bindkey "^k" up-line-or-beginning-search
 bindkey "^j" down-line-or-beginning-search
 
 # --- completion ---
-autoload -Uz compinit && compinit -d "$ZSH_COMPDUMP"
+autoload -Uz compinit && compinit -D
 zstyle ':completion:*' menu select
 
 # --- prompt ---
